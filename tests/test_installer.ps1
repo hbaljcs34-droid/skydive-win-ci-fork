@@ -29,14 +29,22 @@ function Invoke-Installer([string[]]$InstArgs) {
     $shim = Join-Path $PSScriptRoot 'linux_shims.ps1'
     Set-Content -Path $w -Value (". '$shim'`n& '$installer' $argStr`nexit `$LASTEXITCODE") -Encoding UTF8
     $all = @('-NoProfile', '-File', $w)
-  } else {
-    $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installer) + $InstArgs
+    $oldEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $out = & $psHost @all 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $oldEap
+    return [pscustomobject]@{ Code = $code; Out = $out }
   }
-  $oldEap = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  $out = & $psHost @all 2>&1 | Out-String
-  $code = $LASTEXITCODE
-  $ErrorActionPreference = $oldEap
+  $outFile = Join-Path $env:TEMP ('inst_' + [Guid]::NewGuid().ToString('N') + '.out')
+  $errFile = $outFile + '.err'
+  $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installer) + $InstArgs
+  $p = Start-Process -FilePath $psHost -ArgumentList $all -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile -WindowStyle Hidden
+  $done = $p.WaitForExit(60000)
+  if ($done) { $code = $p.ExitCode } else { try { $p.Kill() } catch { }; $code = 124 }
+  $out = ''
+  if (Test-Path $outFile) { $out += (Get-Content $outFile -Raw) }
+  if (Test-Path $errFile) { $out += "`n" + (Get-Content $errFile -Raw) }
   return [pscustomobject]@{ Code = $code; Out = $out }
 }
 
@@ -156,16 +164,22 @@ try {
   Stop-Port 18910
 
   # T5 : remplacement nominal + quarantaine + /version sans empreinte agent
+  Write-Host "STEP T5 debut"
   $dst = New-Dst 18912
   New-Fixture 'old' 18912 'ok' $fOld
   New-Fixture 'p0.1-win-test' 18912 'ok' $fNew
   Copy-Item $fOld (Join-Path $dst 'server.py') -Force
+  Write-Host "STEP T5 fixture old"
   $oldProc = Start-Fixture $dst 18912
+  Write-Host "STEP T5 old pid=$($oldProc.Id)"
   Set-Content -Path (Join-Path $dst 'server_v2.py.old') -Value 'residu' -Encoding ASCII
   Copy-Item $fNew (Join-Path $relayRoot 'server.py') -Force
   $newHash = Get-Hash $fNew
+  Write-Host "STEP T5 appel installeur"
   $r = Invoke-Installer @('-Dst', $dst, '-Port', '18912', '-ExpectedSha', $newHash, '-ExpectedBuild', 'p0.1-win-test', '-PythonExe', $pyw, '-ProbeSeconds', '8')
   Check "T5 nominal: code 0" ($r.Code -eq 0)
+  Write-Host ("STEP T5 retour code=" + $r.Code)
+  if ($r.Code -eq 999 -or $r.Code -eq 124) { $lg = Join-Path $dst "install_p0_1.log"; if (Test-Path $lg) { Write-Host (Get-Content $lg -Raw) } }
   $v = Get-Version 18912
   Check "T5 nominal: /version build" ($v -and $v.build -eq 'p0.1-win-test')
   Check "T5 nominal: /version sha16" ($v -and $v.sha16 -eq $newHash.Substring(0, 16))
@@ -181,6 +195,7 @@ try {
   Stop-Port 18912
 
   # T6 : nouveau serveur ne demarre pas -> rollback automatique
+  Write-Host "STEP T6 debut"
   $dst = New-Dst 18913
   New-Fixture 'old' 18913 'ok' $fOld
   New-Fixture 'die' 18913 'die' $fDie
@@ -198,6 +213,7 @@ try {
   Stop-Port 18913
 
   # T7 : -Rollback manuel
+  Write-Host "STEP T7 debut"
   $dst = New-Dst 18914
   New-Fixture 'old' 18914 'ok' $fOld
   New-Fixture 'p0.1-win-test' 18914 'ok' $fNew

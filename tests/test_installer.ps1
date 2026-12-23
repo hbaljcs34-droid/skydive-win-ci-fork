@@ -40,8 +40,13 @@ function Invoke-Installer([string[]]$InstArgs) {
   $errFile = $outFile + '.err'
   $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installer) + $InstArgs
   $p = Start-Process -FilePath $psHost -ArgumentList $all -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile -WindowStyle Hidden
+  try { $null = $p.Handle } catch { }
   $done = $p.WaitForExit(60000)
-  if ($done) { $code = $p.ExitCode } else { try { $p.Kill() } catch { }; $code = 124 }
+  if ($done) {
+    $p.WaitForExit()
+    $code = $p.ExitCode
+    if ($null -eq $code) { $code = -1 }
+  } else { try { $p.Kill() } catch { }; $code = 124 }
   $out = ''
   if (Test-Path $outFile) { $out += (Get-Content $outFile -Raw) }
   if (Test-Path $errFile) { $out += "`n" + (Get-Content $errFile -Raw) }
